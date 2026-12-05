@@ -314,22 +314,76 @@ class MediaLogWatcher:
             self._router.dispatch(SOURCE_MEDIALOG, info["name"].upper(), info)
 
 
+class NowPlayingWatcher:
+    """Lê o LOGMIDIA\\MidiaAtual.txt do player (o que toca AGORA) e chama `on_text(conteúdo)`
+    a cada mudança -- e uma vez na partida, para o RDS já nascer certo. Varre por conteúdo (não
+    por data) a cada `poll` s, então funciona também em pasta de rede. Falha de leitura (rede
+    fora, arquivo sendo regravado) é ignorada: não conta como "arquivo vazio"."""
+
+    def __init__(self, path: str, on_text, log, poll: float = 0.25):
+        self._path = path
+        self._on_text = on_text
+        self._log = log
+        self._poll = poll
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="nowplaying-poll")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() and not self._stop.is_set()
+
+    def _loop(self):
+        while True:
+            try:
+                with open(self._path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                data = None                       # não conta como vazio
+            if data is not None:
+                text = _decode(data)
+                if text != self._last:
+                    self._last = text
+                    try:
+                        self._on_text(text)
+                    except Exception as exc:
+                        self._log(f"MidiaAtual: erro ao repassar o texto ({exc}).", "warn")
+            if self._stop.wait(self._poll):
+                return
+
+
 # ── fachada usada pelo engine ─────────────────────────────────────────────────
 
 class FileMonitor:
     def __init__(self):
         self._observer: Observer | None = None
         self._medialog: MediaLogWatcher | None = None
+        self._nowplaying: NowPlayingWatcher | None = None
         self._log = lambda msg, _l="info": print(f"[Monitor] {msg}")
         self._router = _Router(lambda m, l="info": self._log(m, l))
         self._on_audio = None
+        self._on_now = None
 
     def set_audio_listener(self, fn):
         """fn(info) é chamada a cada áudio lido do log do player (ver rds.RdsWriter)."""
         self._on_audio = fn
 
+    def set_now_listener(self, fn):
+        """fn(texto) é chamada a cada mudança do MidiaAtual.txt (tempo real; ver rds)."""
+        self._on_now = fn
+
+    def is_now_active(self) -> bool:
+        return self._nowplaying is not None and self._nowplaying.is_running()
+
     def start(self, filepath: str = "", log_callback=None,
-              medialog_folder: str | None = None, medialog_dispatch: bool = True) -> bool:
+              medialog_folder: str | None = None, medialog_dispatch: bool = True,
+              now_playing_file: str | None = None) -> bool:
         """Inicia o monitoramento do TXT e/ou da pasta de log do player.
 
         `medialog_dispatch=False`: lê o log do player só para o ouvinte (RDS), sem disparar
@@ -361,6 +415,11 @@ class FileMonitor:
             else:
                 self._log(f"Pasta do log do player não encontrada: '{medialog_folder}'",
                           "error")
+
+        if now_playing_file and self._on_now:
+            self._nowplaying = NowPlayingWatcher(now_playing_file, self._on_now, self._log)
+            self._nowplaying.start()
+            started = True
         return started
 
     def register_keyword(self, keyword: str, callback, source: str = SOURCE_TXT):
@@ -377,11 +436,14 @@ class FileMonitor:
         if self._medialog:
             self._medialog.stop()
         self._medialog = None
+        if self._nowplaying:
+            self._nowplaying.stop()
+        self._nowplaying = None
         self._router.clear()
 
     def is_running(self) -> bool:
         return ((self._observer is not None and self._observer.is_alive())
-                or self.is_medialog_active())
+                or self.is_medialog_active() or self.is_now_active())
 
     def is_medialog_active(self) -> bool:
         """A pasta do player está sendo lida (para sequências e/ou RDS)?"""

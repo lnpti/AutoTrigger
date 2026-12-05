@@ -1,3 +1,18 @@
+## AutoTrigger V10 — v2.3.41
+
+### RDS em tempo real, pelo MidiaAtual.txt do player
+
+- O RDS agora acompanha o **`LOGMIDIA\MidiaAtual.txt`** do player, que o V10 atualiza quando o
+  áudio **começa**. Os XMLs do `V10MediaLog` só saem quando o áudio termina (um áudio de atraso),
+  então ficam só como reserva.
+- **Música:** grava o prefixo + `Artista - Título` (a parte repetida depois do `;` é descartada).
+- **Arquivo vazio** (durante comercial) e **vinheta** (nome com "VINHETA"): gravam o **texto fixo**.
+- Sem configuração: o app acha o `MidiaAtual.txt` na pasta `LOGMIDIA` ao lado da pasta dos XMLs
+  (ou usa o TXT dos gatilhos, se ele for o `MidiaAtual.txt`). Se não achar, usa os XMLs e avisa
+  no log. Funciona em pasta de rede; arquivo sumindo ou rede fora **não** conta como "vazio".
+- Estado inicial: ao abrir o app, o RDS já nasce com o que está tocando.
+- Quando o `MidiaAtual.txt` está em uso, um XML de comercial que chega não muda mais o texto.
+
 ## AutoTrigger V10 — v2.3.40
 
 ### Pasta do player que não apaga os XMLs: nada é reprocessado

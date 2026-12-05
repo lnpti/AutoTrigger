@@ -4,9 +4,10 @@ Arquivo TXT para o RDS (RadioText) a partir do que o player V10 está tocando.
 A cada áudio que o V10 coloca no ar (XML do log do player) o texto é regravado:
   - música (tag do XML = <musica>)               -> prefixo + nome do áudio, limpo;
   - o resto (<comercial>, vinhetas...)           -> texto FIXO (ex.: nome da rádio).
-A classificação é pela TAG do XML (pedido do usuário). TODO XML atualiza o RDS, de início ou
-de fim de áudio: no estúdio o player grava o XML quando o áudio TERMINA (tempo tocado = total),
-e ignorar esses XMLs deixava o RDS parado para sempre (corrigido na 2.3.39).
+TEMPO REAL: o RDS acompanha o LOGMIDIA\\MidiaAtual.txt do player (música e vinheta, gravado
+quando o áudio COMEÇA; vazio durante comercial). Os XMLs do V10MediaLog só saem quando o áudio
+PARA (um item de atraso) e ficam como reserva quando não há MidiaAtual.txt; nesse modo a
+classificação é pela TAG do XML (pedido do usuário) e TODO XML atualiza o RDS.
 O texto sai sem extensão, sem "_", com espaços arrumados e cortado em `max_chars`
 (o RadioText do RDS tem no máximo 64 caracteres). Codificação padrão: ASCII sem
 acentos, que qualquer codificador RDS aceita; ANSI (Windows-1252) e UTF-8 são opções.
@@ -148,11 +149,59 @@ def write_file(path: str, text: str, encoding: str = ENC_ASCII) -> tuple:
         return False, f"não consegui gravar '{path}': {exc.strerror or exc}"
 
 
-class RdsWriter:
-    """Recebe cada áudio do player e mantém o TXT do RDS atualizado.
+# ── tempo real: LOGMIDIA\MidiaAtual.txt do player ────────────────────────────────
+# O player grava ali, quando o áudio COMEÇA, "Artista - Título;Artista" (o artista aparece duas
+# vezes) -- só música e vinheta. Durante comercial o arquivo fica VAZIO. O XML do V10MediaLog,
+# ao contrário, só sai quando o áudio PARA (um item de atraso).
 
-    `get_cfg()` devolve a config atual (lida a cada áudio: salvar as configurações vale na
-    hora). `log(msg, level)`. Só regrava quando o texto muda ou se a última gravação falhou.
+def parse_now_playing(raw: str) -> str:
+    """Conteúdo do MidiaAtual.txt -> "Artista - Título" ("" se vazio). Descarta o que vem
+    depois do ";" (o artista repetido)."""
+    for line in str(raw or "").replace("\r", "\n").split("\n"):
+        line = line.strip()
+        if line:
+            return clean_name(line.split(";", 1)[0])
+    return ""
+
+
+def is_jingle(title: str) -> bool:
+    """Vinheta (o player a põe no MidiaAtual como se fosse música): nome com "VINHETA"."""
+    return "vinheta" in _strip_accents(str(title or "")).lower()
+
+
+def build_now_text(raw: str, cfg: dict) -> str | None:
+    """Texto do RDS para o conteúdo do MidiaAtual.txt: música = prefixo + "Artista - Título";
+    vazio (comercial/sem música) ou vinheta = texto fixo."""
+    title = parse_now_playing(raw)
+    if title and not is_jingle(title):
+        text = str(cfg.get("prefix", "") or "") + title
+    else:
+        text = str(cfg.get("fixed_text", "") or "").strip()
+    return format_text(text, cfg) or None
+
+
+def find_now_playing_file(xml_folder: str, txt_path: str = "") -> str | None:
+    """Caminho do MidiaAtual.txt: o TXT dos gatilhos, se for ele, senão LOGMIDIA ao lado da
+    pasta dos XMLs (…\\V10 Player Network\\V10MediaLog -> …\\V10 Player Network\\LOGMIDIA)."""
+    cands = []
+    if txt_path and os.path.basename(txt_path).lower() == "midiaatual.txt":
+        cands.append(txt_path)
+    if xml_folder:
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(xml_folder)), "LOGMIDIA",
+                                  "MidiaAtual.txt"))
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+class RdsWriter:
+    """Mantém o TXT do RDS atualizado, em tempo real.
+
+    Fonte preferida: `update_now(conteúdo do MidiaAtual.txt)`. Se o MidiaAtual.txt não existir,
+    `update(info)` usa os XMLs do V10MediaLog (chegam só quando o áudio para: um item de
+    atraso). `get_cfg()` devolve a config atual (salvar vale na hora). `log(msg, level)`. Só
+    regrava quando o texto muda ou se a última gravação falhou.
     """
 
     def __init__(self, get_cfg, log):
@@ -161,14 +210,25 @@ class RdsWriter:
         self._lock = threading.Lock()
         self._last = (None, None)      # (caminho, texto) da última gravação que deu certo
         self._failing = False
+        self.now_mode = False          # True: o MidiaAtual.txt manda e os XMLs não mexem no RDS
 
     def update(self, info: dict) -> None:
+        """Evento de XML (reserva, quando não há MidiaAtual.txt)."""
+        if self.now_mode:
+            return
+        self._emit(lambda cfg: build_text(info, cfg))
+
+    def update_now(self, raw: str) -> None:
+        """Conteúdo novo do MidiaAtual.txt (tempo real)."""
+        self._emit(lambda cfg: build_now_text(raw, cfg))
+
+    def _emit(self, make_text) -> None:
         try:
             cfg = self._get_cfg() or {}
             path = str(cfg.get("file", "") or "").strip()
             if not cfg.get("enabled") or not path:
                 return
-            text = build_text(info, cfg)
+            text = make_text(cfg)
             if text is None:
                 return
             with self._lock:

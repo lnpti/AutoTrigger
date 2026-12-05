@@ -32,7 +32,8 @@ class SequenceEngine:
         # Arquivo TXT do RDS: regravado a cada áudio que o player coloca no ar.
         self._rds = rds.RdsWriter(lambda: self._config.get_global().get("rds", {}),
                                   lambda m, l="info": self._log_fn(m, l))
-        file_monitor.set_audio_listener(self._rds.update)
+        file_monitor.set_audio_listener(self._rds.update)       # XML do V10MediaLog (reserva)
+        file_monitor.set_now_listener(self._rds.update_now)     # MidiaAtual.txt (tempo real)
 
         self._runners: Dict[str, SequenceRunner] = {}
         self._temp_kw_lock = threading.Lock()
@@ -107,9 +108,20 @@ class SequenceEngine:
             self._log_fn("Configure o arquivo TXT e/ou a pasta do log do player "
                          "(Configurações Globais).", "error")
             return False
+        # RDS em tempo real: acompanha o MidiaAtual.txt do player (LOGMIDIA, ao lado da pasta dos
+        # XMLs); sem ele, cai para os XMLs (que só saem quando o áudio para: um item de atraso).
+        now_file = rds.find_now_playing_file(folder, txt) if rds_on else None
+        self._rds.now_mode = bool(now_file)
+        if rds_on:
+            if now_file:
+                self._log_fn(f"📻 RDS em tempo real: acompanhando {now_file}")
+            else:
+                self._log_fn("📻 RDS: MidiaAtual.txt não encontrado (LOGMIDIA ao lado da pasta dos "
+                             "XMLs); usando os XMLs, que chegam um áudio atrasados.", "warn")
         ok = self._file_monitor.start(txt, log_callback=self._log_fn,
                                       medialog_folder=folder or None,
-                                      medialog_dispatch=bool(ml.get("enabled")))
+                                      medialog_dispatch=bool(ml.get("enabled")),
+                                      now_playing_file=now_file)
         if ok:
             self._register_all_triggers()
         return ok

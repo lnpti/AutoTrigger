@@ -199,8 +199,8 @@ class GlobalSettings(QWidget):
         rds_test.clicked.connect(self._test_rds)
         root.addWidget(rds_test, alignment=Qt.AlignLeft)
         root.addWidget(_lbl_section(
-            "Usa a pasta dos XMLs acima: o que o player marca como música grava prefixo + nome; "
-            "o resto grava o texto fixo."))
+            "Acompanha o MidiaAtual.txt do player (ao lado da pasta dos XMLs): música grava "
+            "prefixo + nome; comercial e vinheta gravam o texto fixo."))
 
         sec = QLabel("DISPOSITIVOS PADRÃO")
         sec.setObjectName("section")
