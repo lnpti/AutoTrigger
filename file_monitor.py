@@ -163,18 +163,22 @@ def parse_medialog_xml(data: bytes) -> dict | None:
 class MediaLogWatcher:
     """Vigia a pasta de XMLs do player e despacha o nome do áudio de cada um.
 
-    Os arquivos vivem ~2 s, então: watchdog (instantâneo) + varredura a cada
-    0.4 s como rede de segurança. Cada arquivo é processado UMA vez (por
-    caminho), mesmo que chegue por created + modified + varredura. XMLs que já
-    estavam na pasta ao iniciar são ignorados.
+    Watchdog (instantâneo) + varredura a cada ~0.15 s como rede de segurança. Cada
+    arquivo é processado UMA vez (por caminho), mesmo que chegue por created +
+    modified + varredura. XMLs que já estavam na pasta ao iniciar são ignorados.
+
+    Em algumas máquinas o player NÃO apaga os XMLs (a pasta acumula milhares): o
+    arquivo que continua na pasta nunca é reprocessado -- só se "esquece" o que sumiu.
+    Pasta inacessível (rede fora) não conta como "pasta vazia".
     """
 
     def __init__(self, folder: str, router: _Router, log, poll_interval: float = 0.15,
-                 on_audio=None, dispatch: bool = True):
+                 on_audio=None, dispatch: bool = True, seen_ttl: float = 120.0):
         self._folder = os.path.abspath(folder)
         self._router = router
         self._log = log
         self._poll = poll_interval
+        self._seen_ttl = seen_ttl          # quanto tempo lembrar de um arquivo que SUMIU
         self._on_audio = on_audio          # fn(info) a cada áudio (ex.: arquivo do RDS)
         self.dispatching = dispatch        # False = só lê (RDS), não dispara sequências
         self._seen: dict = {}
@@ -182,9 +186,13 @@ class MediaLogWatcher:
         self._stop = threading.Event()
         self._observer: Observer | None = None
         self._poll_thread: threading.Thread | None = None
+        self._need_baseline = False        # pasta não pôde ser lida na partida
 
     def start(self):
-        for e in self._scan():
+        baseline = self._scan()
+        if baseline is None:               # rede fora na partida: o 1º scan bom vira a base
+            self._need_baseline = True
+        for e in baseline or []:
             self._seen[e] = time.time()
         watcher = self
 
@@ -201,9 +209,14 @@ class MediaLogWatcher:
                 if not event.is_directory:
                     watcher._consider(event.dest_path)
 
-        self._observer = Observer()
-        self._observer.schedule(_H(), self._folder, recursive=False)
-        self._observer.start()
+        try:
+            self._observer = Observer()
+            self._observer.schedule(_H(), self._folder, recursive=False)
+            self._observer.start()
+        except OSError as exc:             # pasta fora do ar na partida: segue só com a varredura
+            self._observer = None
+            self._log(f"Log do player: sem aviso instantâneo de arquivo novo ({exc}); "
+                      f"usando só a varredura da pasta.", "warn")
         self._poll_thread = threading.Thread(
             target=self._poll_loop, daemon=True, name="medialog-poll")
         self._poll_thread.start()
@@ -216,23 +229,42 @@ class MediaLogWatcher:
         self._observer = None
 
     def is_running(self) -> bool:
-        return (self._observer is not None and self._observer.is_alive()
+        # A varredura é quem garante o funcionamento; o watchdog só dá o aviso instantâneo
+        # (ele pode morrer com uma queda da rede e a leitura continua).
+        return (self._poll_thread is not None and self._poll_thread.is_alive()
                 and not self._stop.is_set())
 
-    def _scan(self) -> list:
+    def _scan(self):
+        """XMLs da pasta, ou None se a pasta não pôde ser lida (rede fora...)."""
         try:
             return [e.path for e in os.scandir(self._folder)
                     if e.is_file() and e.name.lower().endswith(".xml")]
         except OSError:
-            return []
+            return None
 
     def _poll_loop(self):
-        while not self._stop.wait(self._poll):
-            for p in self._scan():
+        wait = self._poll
+        while not self._stop.wait(wait):
+            t_scan = time.time()
+            names = self._scan()
+            took = time.time() - t_scan
+            wait = max(self._poll, 2 * took)      # pasta grande na rede: não sobrecarrega
+            if names is None:
+                continue                          # pasta inacessível: não mexe em nada
+            if self._need_baseline:               # 1ª leitura boa depois de a rede voltar
+                self._need_baseline = False
+                with self._seen_lock:
+                    for p in names:
+                        self._seen.setdefault(p, time.time())
+                continue
+            for p in names:
                 self._consider(p)
-            cutoff = time.time() - 120
+            # Esquece só o que SUMIU da pasta (e há mais de seen_ttl s): um XML que continua
+            # lá nunca pode ser tratado como áudio novo.
+            present = set(names)
+            cutoff = time.time() - self._seen_ttl
             with self._seen_lock:
-                for p in [p for p, t in self._seen.items() if t < cutoff]:
+                for p in [p for p, t in self._seen.items() if t < cutoff and p not in present]:
                     del self._seen[p]
 
     def _consider(self, path: str):

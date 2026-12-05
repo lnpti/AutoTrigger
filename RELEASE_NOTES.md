@@ -1,3 +1,17 @@
+## AutoTrigger V10 — v2.3.40
+
+### Pasta do player que não apaga os XMLs: nada é reprocessado
+
+- Corrige um defeito antigo do **log do player**: o app esquecia os XMLs já vistos depois de
+  120 s, mesmo com eles ainda na pasta. Em máquinas onde o V10 **não apaga** os XMLs (a pasta
+  acumula milhares), ele passava a tratar os XMLs antigos como áudios novos: disparava
+  sequências de novo e o RDS percorria o histórico.
+- Agora um XML que continua na pasta **nunca é reprocessado**; só se esquece o que sumiu.
+- **Rede fora e de volta** (ou pasta inacessível ao abrir o app): o que já estava na pasta não
+  é tratado como novo.
+- A varredura se adapta a **pastas grandes na rede** (não sobrecarrega o servidor) e o monitor
+  continua lendo a pasta mesmo se o aviso instantâneo do Windows falhar.
+
 ## AutoTrigger V10 — v2.3.39
 
 ### RDS: corrige o arquivo que não atualizava
