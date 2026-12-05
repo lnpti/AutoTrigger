@@ -1,3 +1,24 @@
+## AutoTrigger V10 — v2.3.37
+
+### RDS: arquivo TXT com o que está tocando
+
+- Nova seção **RDS (arquivo TXT)** em Configurações Globais: a cada áudio que o V10 coloca no
+  ar, o AutoTrigger grava um TXT para o codificador de RDS (RadioText).
+- O tipo vem da **tag do XML** do player: `<musica>` grava **prefixo + nome do áudio**
+  (ex.: `Agora: Artista - Música`); qualquer outra tag (`<comercial>`, vinhetas…) grava o
+  **texto fixo** (ex.: o nome da rádio). Sem texto fixo configurado, esses áudios não mudam o arquivo.
+- O nome sai limpo: sem extensão, `_` vira espaço, espaços arrumados e **cortado em 64 letras**
+  (limite do RadioText; ajustável).
+- **Codificação:** ASCII sem acentos (padrão, o mais seguro), ANSI Windows-1252 (com acentos)
+  ou UTF-8. Opção de MAIÚSCULAS.
+- O XML de **fim** de áudio (tempo tocado = total) é ignorado, para o RDS não voltar a mostrar
+  um áudio que já acabou. Só regrava quando o texto muda.
+- O arquivo pode ficar **no próprio PC ou numa pasta de rede**; a gravação é atômica e sem quebra
+  de linha no fim. Falha de gravação vai só para o log (e avisa quando volta).
+- Usa a pasta dos XMLs do player: o RDS funciona mesmo com "Disparar sequências pelos áudios"
+  desligado (nesse caso só alimenta o RDS, não dispara sequências).
+- Botão **Gravar o texto fixo agora** para testar o arquivo (o RDS vai mostrar de verdade).
+
 ## AutoTrigger V10 — v2.3.36
 
 ### O app não desmuta mais nada sozinho

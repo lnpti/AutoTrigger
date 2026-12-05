@@ -104,6 +104,16 @@ DEFAULT_MEDIALOG = {
     "folder": r"C:\KL AV Systems\V10 Player Network\V10MediaLog",
 }
 
+DEFAULT_RDS = {
+    "enabled": False,
+    "file": "",                          # TXT que o codificador de RDS lê (pode ser pasta de rede)
+    "prefix": "",                        # antes do nome do áudio (ex.: "Agora: ")
+    "fixed_text": "",                    # texto de tudo que não é música (ex.: nome da rádio)
+    "encoding": "ascii",                 # "ascii" (sem acentos) | "cp1252" | "utf-8"
+    "max_chars": 64,                     # RadioText tem no máximo 64
+    "uppercase": False,
+}
+
 DEFAULT_X32 = {
     "host": "",     # IP da mesa Behringer X32 / Midas M32 (etapas "Mesa X32")
     "port": 10023,  # porta OSC da X32
@@ -126,6 +136,7 @@ DEFAULT_GLOBAL = {
     "email": copy.deepcopy(DEFAULT_EMAIL),
     "telegram": copy.deepcopy(DEFAULT_TELEGRAM),
     "medialog": copy.deepcopy(DEFAULT_MEDIALOG),
+    "rds": copy.deepcopy(DEFAULT_RDS),
 }
 
 
@@ -293,6 +304,9 @@ class Config:
         medialog = g.setdefault("medialog", copy.deepcopy(DEFAULT_MEDIALOG))
         for key, default in DEFAULT_MEDIALOG.items():
             medialog.setdefault(key, default)
+        rds_cfg = g.setdefault("rds", copy.deepcopy(DEFAULT_RDS))
+        for key, default in DEFAULT_RDS.items():
+            rds_cfg.setdefault(key, default)
         # Migra o Telegram antigo (um único chat_id) para a lista de contatos.
         tg_old = g.get("telegram")
         if isinstance(tg_old, dict) and "chat_id" in tg_old:

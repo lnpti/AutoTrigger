@@ -169,11 +169,14 @@ class MediaLogWatcher:
     estavam na pasta ao iniciar são ignorados.
     """
 
-    def __init__(self, folder: str, router: _Router, log, poll_interval: float = 0.4):
+    def __init__(self, folder: str, router: _Router, log, poll_interval: float = 0.4,
+                 on_audio=None, dispatch: bool = True):
         self._folder = os.path.abspath(folder)
         self._router = router
         self._log = log
         self._poll = poll_interval
+        self._on_audio = on_audio          # fn(info) a cada áudio (ex.: arquivo do RDS)
+        self.dispatching = dispatch        # False = só lê (RDS), não dispara sequências
         self._seen: dict = {}
         self._seen_lock = threading.Lock()
         self._stop = threading.Event()
@@ -270,7 +273,13 @@ class MediaLogWatcher:
         info["remaining_s"] = max(0.0, total - played - (time.time() - seen_at))
         self._log(f"🎵 Player: {info['name']} ({info['kind']}, "
                   f"{played:.1f}s de {total:.1f}s, faltam {info['remaining_s']:.1f}s)")
-        self._router.dispatch(SOURCE_MEDIALOG, info["name"].upper(), info)
+        if self._on_audio:
+            try:
+                self._on_audio(info)
+            except Exception as exc:       # um ouvinte com defeito não pode travar os gatilhos
+                self._log(f"Log do player: erro ao repassar o áudio ({exc}).", "warn")
+        if self.dispatching:
+            self._router.dispatch(SOURCE_MEDIALOG, info["name"].upper(), info)
 
 
 # ── fachada usada pelo engine ─────────────────────────────────────────────────
@@ -281,12 +290,18 @@ class FileMonitor:
         self._medialog: MediaLogWatcher | None = None
         self._log = lambda msg, _l="info": print(f"[Monitor] {msg}")
         self._router = _Router(lambda m, l="info": self._log(m, l))
+        self._on_audio = None
+
+    def set_audio_listener(self, fn):
+        """fn(info) é chamada a cada áudio lido do log do player (ver rds.RdsWriter)."""
+        self._on_audio = fn
 
     def start(self, filepath: str = "", log_callback=None,
-              medialog_folder: str | None = None) -> bool:
+              medialog_folder: str | None = None, medialog_dispatch: bool = True) -> bool:
         """Inicia o monitoramento do TXT e/ou da pasta de log do player.
 
-        Retorna True se PELO MENOS UMA origem iniciou.
+        `medialog_dispatch=False`: lê o log do player só para o ouvinte (RDS), sem disparar
+        sequências. Retorna True se PELO MENOS UMA origem iniciou.
         """
         self.stop()
         if log_callback:
@@ -306,7 +321,9 @@ class FileMonitor:
 
         if medialog_folder:
             if os.path.isdir(medialog_folder):
-                self._medialog = MediaLogWatcher(medialog_folder, self._router, self._log)
+                self._medialog = MediaLogWatcher(medialog_folder, self._router, self._log,
+                                                 on_audio=self._on_audio,
+                                                 dispatch=medialog_dispatch)
                 self._medialog.start()
                 started = True
             else:
@@ -332,7 +349,12 @@ class FileMonitor:
 
     def is_running(self) -> bool:
         return ((self._observer is not None and self._observer.is_alive())
-                or self.is_medialog_running())
+                or self.is_medialog_active())
+
+    def is_medialog_active(self) -> bool:
+        """A pasta do player está sendo lida (para sequências e/ou RDS)?"""
+        return self._medialog is not None and self._medialog.is_running()
 
     def is_medialog_running(self) -> bool:
-        return self._medialog is not None and self._medialog.is_running()
+        """O log do player está DISPARANDO sequências (não só alimentando o RDS)?"""
+        return self.is_medialog_active() and self._medialog.dispatching

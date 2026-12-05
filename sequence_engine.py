@@ -12,6 +12,7 @@ from typing import Callable, Dict, Optional
 
 import audio_manager as _audio
 import emailer
+import rds
 import run_journal
 import telegram_notifier
 from step_runner import StepRunner
@@ -28,6 +29,10 @@ class SequenceEngine:
         self._step_runner.set_global_provider(lambda: self._config.get_global())
         self._step_runner.set_on_alert(self._on_step_alert)
         self._player = player
+        # Arquivo TXT do RDS: regravado a cada áudio que o player coloca no ar.
+        self._rds = rds.RdsWriter(lambda: self._config.get_global().get("rds", {}),
+                                  lambda m, l="info": self._log_fn(m, l))
+        file_monitor.set_audio_listener(self._rds.update)
 
         self._runners: Dict[str, SequenceRunner] = {}
         self._temp_kw_lock = threading.Lock()
@@ -93,13 +98,18 @@ class SequenceEngine:
         g = self._config.get_global()
         txt = (g.get("txt_file_path", "") or "").strip()
         ml = g.get("medialog", {}) or {}
-        folder = (ml.get("folder", "") or "").strip() if ml.get("enabled") else ""
+        rds_cfg = g.get("rds", {}) or {}
+        rds_on = bool(rds_cfg.get("enabled") and str(rds_cfg.get("file", "") or "").strip())
+        # A pasta do player é lida para disparar sequências (medialog.enabled) e/ou para
+        # alimentar o arquivo do RDS; sem disparar, o RDS só lê.
+        folder = (ml.get("folder", "") or "").strip() if (ml.get("enabled") or rds_on) else ""
         if not txt and not folder:
             self._log_fn("Configure o arquivo TXT e/ou a pasta do log do player "
                          "(Configurações Globais).", "error")
             return False
         ok = self._file_monitor.start(txt, log_callback=self._log_fn,
-                                      medialog_folder=folder or None)
+                                      medialog_folder=folder or None,
+                                      medialog_dispatch=bool(ml.get("enabled")))
         if ok:
             self._register_all_triggers()
         return ok

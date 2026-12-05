@@ -502,7 +502,9 @@ class MainWindow(QMainWindow):
     def _auto_start_monitor(self):
         g = self._config.get_global()
         ml = g.get("medialog", {}) or {}
-        if g.get("txt_file_path", "") or ml.get("enabled"):
+        rds_cfg = g.get("rds", {}) or {}
+        if (g.get("txt_file_path", "") or ml.get("enabled")
+                or (rds_cfg.get("enabled") and rds_cfg.get("file"))):
             self._do_start_monitor()
 
     def _toggle_monitor(self):
@@ -531,6 +533,9 @@ class MainWindow(QMainWindow):
                 fontes.append(f"TXT {g['txt_file_path']}")
             if ml.get("enabled") and self._engine.is_medialog_running():
                 fontes.append(f"log do player {ml.get('folder', '')}")
+            rds_cfg = g.get("rds", {}) or {}
+            if rds_cfg.get("enabled") and rds_cfg.get("file"):
+                fontes.append(f"RDS → {rds_cfg['file']}")
             self.on_log(f"Monitor ativo: {' · '.join(fontes)}", "success")
         else:
             self.on_log("Falha ao iniciar monitor. Verifique o caminho do TXT e/ou a "

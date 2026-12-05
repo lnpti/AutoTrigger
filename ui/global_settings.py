@@ -21,7 +21,8 @@ import emailer
 import x32 as _x32
 import startup
 import telegram_notifier
-from config import DEFAULT_MEDIALOG
+import rds
+from config import DEFAULT_MEDIALOG, DEFAULT_RDS
 from ui.theme import COLORS
 from ui.widgets import hline, LabeledRow, shrinkable
 
@@ -156,6 +157,50 @@ class GlobalSettings(QWidget):
             "O player cria um XML temporário por áudio em execução. O AutoTrigger lê o "
             "nome do arquivo de áudio e dispara as sequências cuja keyword estiver "
             "contida nele (escolha a origem \"Log do player\" na sequência)."))
+
+        # ── RDS (arquivo TXT) ─────────────────────────────────────────────────
+        self._section_gap(root)
+        sec_rds = QLabel("RDS (ARQUIVO TXT)")
+        sec_rds.setObjectName("section")
+        root.addWidget(sec_rds)
+        self._rds_enabled = shrinkable(QCheckBox("Gravar o que está tocando em um TXT para o RDS"))
+        root.addWidget(self._rds_enabled)
+        rds_file_host = QWidget(); rds_file_l = QHBoxLayout(rds_file_host)
+        rds_file_l.setContentsMargins(0, 0, 0, 0)
+        self._rds_file = QLineEdit()
+        self._rds_file.setPlaceholderText(r"C:\RDS\radiotext.txt  ou  \\servidor\rds\radiotext.txt")
+        rds_browse = QPushButton("📁"); rds_browse.setObjectName("icon")
+        rds_browse.clicked.connect(self._browse_rds)
+        rds_file_l.addWidget(self._rds_file, 1); rds_file_l.addWidget(rds_browse)
+        root.addWidget(LabeledRow("Arquivo TXT", rds_file_host, label_w=120))
+        self._rds_prefix = QLineEdit()
+        self._rds_prefix.setPlaceholderText("Agora: ")
+        root.addWidget(LabeledRow("Prefixo", self._rds_prefix, label_w=120))
+        self._rds_fixed = QLineEdit()
+        self._rds_fixed.setPlaceholderText("Rádio Exemplo FM")
+        root.addWidget(LabeledRow("Texto fixo", self._rds_fixed, label_w=120))
+        rds_opt_host = QWidget(); rds_opt_l = QHBoxLayout(rds_opt_host)
+        rds_opt_l.setContentsMargins(0, 0, 0, 0)
+        self._rds_enc = QComboBox()
+        self._rds_enc.addItem("ASCII, sem acentos (mais seguro)", "ascii")
+        self._rds_enc.addItem("ANSI Windows-1252 (com acentos)", "cp1252")
+        self._rds_enc.addItem("UTF-8", "utf-8")
+        self._rds_max = QSpinBox()
+        self._rds_max.setRange(8, 128)
+        self._rds_max.setSuffix(" letras")
+        self._rds_max.setMaximumWidth(110)
+        self._rds_upper = QCheckBox("MAIÚSCULAS")
+        rds_opt_l.addWidget(self._rds_enc, 1); rds_opt_l.addWidget(self._rds_max)
+        rds_opt_l.addWidget(self._rds_upper)
+        root.addWidget(LabeledRow("Codificação", rds_opt_host, label_w=120))
+        rds_test = QPushButton("📻  Gravar o texto fixo agora")
+        rds_test.setObjectName("ghost")
+        rds_test.setToolTip("Grava o texto fixo no arquivo (o RDS vai mostrar de verdade).")
+        rds_test.clicked.connect(self._test_rds)
+        root.addWidget(rds_test, alignment=Qt.AlignLeft)
+        root.addWidget(_lbl_section(
+            "Usa a pasta dos XMLs acima: o que o player marca como música grava prefixo + nome; "
+            "o resto grava o texto fixo."))
 
         sec = QLabel("DISPOSITIVOS PADRÃO")
         sec.setObjectName("section")
@@ -351,6 +396,14 @@ class GlobalSettings(QWidget):
         ml = g.get("medialog", {}) or {}
         self._ml_enabled.setChecked(bool(ml.get("enabled", False)))
         self._ml_folder.setText(ml.get("folder", DEFAULT_MEDIALOG["folder"]))
+        rc = {**DEFAULT_RDS, **(g.get("rds", {}) or {})}
+        self._rds_enabled.setChecked(bool(rc["enabled"]))
+        self._rds_file.setText(str(rc["file"] or ""))
+        self._rds_prefix.setText(str(rc["prefix"] or ""))
+        self._rds_fixed.setText(str(rc["fixed_text"] or ""))
+        self._rds_enc.setCurrentIndex(max(0, self._rds_enc.findData(rc["encoding"])))
+        self._rds_max.setValue(int(rc["max_chars"] or DEFAULT_RDS["max_chars"]))
+        self._rds_upper.setChecked(bool(rc["uppercase"]))
         self._load_devices()
         self._load_streams(g.get("streams", []) or [])
         x = g.get("x32", {}) or {}
@@ -682,6 +735,40 @@ class GlobalSettings(QWidget):
         if path:
             self._ml_folder.setText(path)
 
+    def _browse_rds(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Arquivo TXT do RDS", self._rds_file.text().strip() or "",
+            "Arquivos TXT (*.txt);;Todos (*.*)", options=QFileDialog.DontConfirmOverwrite)
+        if path:
+            self._rds_file.setText(path)
+
+    def _gather_rds(self) -> dict:
+        return {
+            "enabled": self._rds_enabled.isChecked(),
+            "file": self._rds_file.text().strip(),
+            "prefix": self._rds_prefix.text(),          # mantém o espaço do fim ("Agora: ")
+            "fixed_text": self._rds_fixed.text().strip(),
+            "encoding": self._rds_enc.currentData() or "ascii",
+            "max_chars": self._rds_max.value(),
+            "uppercase": self._rds_upper.isChecked(),
+        }
+
+    def _test_rds(self):
+        """Grava o texto fixo (com as opções da tela, mesmo sem salvar) no arquivo do RDS."""
+        cfg = self._gather_rds()
+        if not cfg["file"]:
+            self._log("📻 Informe o arquivo TXT do RDS antes de testar.", "warn")
+            return
+        text = rds.format_text(cfg["fixed_text"], cfg)
+        if not text:
+            self._log("📻 Informe o texto fixo antes de testar.", "warn")
+            return
+        ok, why = rds.write_file(cfg["file"], text, cfg["encoding"])
+        if ok:
+            self._log(f"📻 ✓ Gravei \"{text}\" em {cfg['file']}.", "success")
+        else:
+            self._log(f"📻 ✗ {why}.", "error")
+
     def _browse_txt(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Selecionar arquivo TXT", "",
@@ -718,6 +805,7 @@ class GlobalSettings(QWidget):
                 g["default_output_device_id"] = d["id"]
                 g["default_output_device_name"] = d["name"]
                 break
+        g["rds"] = self._gather_rds()
         g["email"] = self._gather_email_cfg()
         g["telegram"] = self._gather_telegram_cfg()
         g["streams"] = self._gather_streams()
