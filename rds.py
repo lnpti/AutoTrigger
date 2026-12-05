@@ -80,7 +80,7 @@ def is_end_event(info: dict) -> bool:
         total, played = int(info.get("total_ms") or 0), int(info.get("played_ms") or 0)
     except (TypeError, ValueError):
         return False
-    return total > 0 and played >= total - 1000
+    return total > 0 and played >= total - 100    # no XML de fim o tocado é IGUAL ao total
 
 
 def format_text(text: str, cfg: dict) -> str:

@@ -1,3 +1,12 @@
+## AutoTrigger V10 — v2.3.38
+
+### RDS: áudios muito curtos não são mais ignorados
+
+- O RDS ignorava como "fim de áudio" qualquer XML em que faltasse menos de 1 s para acabar;
+  em um áudio curto (jingle de 3 a 4 s) o XML de começo caía nesse caso e o RDS não mudava.
+  Agora só é "fim" quando o tempo tocado é praticamente igual ao total (até 0,1 s de diferença),
+  que é como o player marca o XML de fim.
+
 ## AutoTrigger V10 — v2.3.37
 
 ### RDS: arquivo TXT com o que está tocando
