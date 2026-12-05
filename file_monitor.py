@@ -169,7 +169,7 @@ class MediaLogWatcher:
     estavam na pasta ao iniciar são ignorados.
     """
 
-    def __init__(self, folder: str, router: _Router, log, poll_interval: float = 0.4,
+    def __init__(self, folder: str, router: _Router, log, poll_interval: float = 0.15,
                  on_audio=None, dispatch: bool = True):
         self._folder = os.path.abspath(folder)
         self._router = router

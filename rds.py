@@ -4,8 +4,9 @@ Arquivo TXT para o RDS (RadioText) a partir do que o player V10 está tocando.
 A cada áudio que o V10 coloca no ar (XML do log do player) o texto é regravado:
   - música (tag do XML = <musica>)               -> prefixo + nome do áudio, limpo;
   - o resto (<comercial>, vinhetas...)           -> texto FIXO (ex.: nome da rádio).
-A classificação é pela TAG do XML (pedido do usuário). O XML de FIM de áudio (tempo tocado
-= total) é ignorado: o áudio já parou.
+A classificação é pela TAG do XML (pedido do usuário). TODO XML atualiza o RDS, de início ou
+de fim de áudio: no estúdio o player grava o XML quando o áudio TERMINA (tempo tocado = total),
+e ignorar esses XMLs deixava o RDS parado para sempre (corrigido na 2.3.39).
 O texto sai sem extensão, sem "_", com espaços arrumados e cortado em `max_chars`
 (o RadioText do RDS tem no máximo 64 caracteres). Codificação padrão: ASCII sem
 acentos, que qualquer codificador RDS aceita; ANSI (Windows-1252) e UTF-8 são opções.
@@ -71,16 +72,6 @@ def is_music(info: dict) -> bool:
     """Música = a TAG do XML do player é <musica> (regra fixa, sem configuração: pedido do
     usuário); qualquer outra tag (<comercial>, vinheta...) mostra o texto fixo."""
     return kind_matches(info.get("kind", ""), "musica")
-
-
-def is_end_event(info: dict) -> bool:
-    """O player grava um XML quando o áudio COMEÇA e outro quando ACABA (tempo tocado =
-    tempo total). O de fim não pode mudar o RDS: o áudio já parou."""
-    try:
-        total, played = int(info.get("total_ms") or 0), int(info.get("played_ms") or 0)
-    except (TypeError, ValueError):
-        return False
-    return total > 0 and played >= total - 100    # no XML de fim o tocado é IGUAL ao total
 
 
 def format_text(text: str, cfg: dict) -> str:
@@ -175,7 +166,7 @@ class RdsWriter:
         try:
             cfg = self._get_cfg() or {}
             path = str(cfg.get("file", "") or "").strip()
-            if not cfg.get("enabled") or not path or is_end_event(info):
+            if not cfg.get("enabled") or not path:
                 return
             text = build_text(info, cfg)
             if text is None:

@@ -1,3 +1,15 @@
+## AutoTrigger V10 — v2.3.39
+
+### RDS: corrige o arquivo que não atualizava
+
+- **Corrige o RDS parado** (2.3.37 e 2.3.38): o app ignorava os XMLs de "fim de áudio" (tempo
+  tocado igual ao total), mas é exatamente assim que o player grava os XMLs no estúdio, então
+  nada era escrito. Agora **todo XML do player atualiza o arquivo do RDS**, de início ou de fim.
+- Observação: se o player gravar o XML de uma música só quando ela termina, o RDS mostra a
+  música que acabou de tocar (uma faixa atrasado).
+- A pasta de XMLs do player agora é verificada a cada 0,15 s (antes 0,4 s), para perder menos
+  XMLs que o player apaga logo em seguida.
+
 ## AutoTrigger V10 — v2.3.38
 
 ### RDS: áudios muito curtos não são mais ignorados
