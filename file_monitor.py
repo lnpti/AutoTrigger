@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
+import sharedfile
+
 SOURCE_TXT = "txt"
 SOURCE_MEDIALOG = "medialog"
 
@@ -100,8 +102,8 @@ class _TxtHandler(FileSystemEventHandler):
     def _check_file(self):
         with self._file_lock:
             try:
-                with open(self._filepath, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read().strip().upper()
+                # leitura sem prender o arquivo (o player precisa regravá-lo/trocá-lo)
+                content = sharedfile.read_bytes(self._filepath).decode("utf-8", "ignore").strip().upper()
             except Exception as exc:
                 self._log(f"Erro ao ler TXT: {exc}")
                 return
@@ -283,8 +285,7 @@ class MediaLogWatcher:
             if self._stop.is_set():
                 return
             try:
-                with open(path, "rb") as f:
-                    data = f.read()
+                data = sharedfile.read_bytes(path)       # não prende o XML (o player apaga logo)
             except FileNotFoundError:
                 self._log(f"Log do player: {os.path.basename(path)} sumiu antes de "
                           f"ser lido.", "warn")
@@ -339,22 +340,59 @@ class NowPlayingWatcher:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive() and not self._stop.is_set()
 
+    # Releitura de segurança mesmo sem mudança de data/tamanho aparente (a cada N s).
+    SAFETY_REREAD = 3.0
+    SETTLE = 0.05          # espera depois de notar uma mudança (o player grava em rajada)
+
+    def _signature(self):
+        """(data, tamanho) do arquivo -- sem abri-lo -- ou None se não der."""
+        try:
+            st = os.stat(self._path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+    # Pasta de rede: o Windows guarda os atributos do arquivo em cache por segundos, então a data
+    # não serve de aviso; lê o conteúdo, mais devagar.
+    POLL_NETWORK = 0.5
+
     def _loop(self):
+        """O arquivo NUNCA fica preso: leitura com compartilhamento total (sharedfile) e rápida.
+        Em disco local só abre o arquivo quando data/tamanho mudam (o player grava poucas vezes por
+        minuto), para não coincidir com a abertura exclusiva que ele faz para gravar."""
+        network = os.path.abspath(self._path).startswith("\\\\")
+        poll = max(self._poll, self.POLL_NETWORK) if network else self._poll
+        sig, last_read = None, 0.0
         while True:
-            try:
-                with open(self._path, "rb") as f:
-                    data = f.read()
-            except OSError:
-                data = None                       # não conta como vazio
-            if data is not None:
-                text = _decode(data)
-                if text != self._last:
-                    self._last = text
-                    try:
-                        self._on_text(text)
-                    except Exception as exc:
-                        self._log(f"MidiaAtual: erro ao repassar o texto ({exc}).", "warn")
-            if self._stop.wait(self._poll):
+            cur = None
+            due = network
+            if not network:
+                cur = self._signature()
+                due = cur is not None and (cur != sig or time.time() - last_read >= self.SAFETY_REREAD)
+                if due and cur != sig:
+                    # o player regrava em rajada (abre exclusivo, grava, troca): espera o arquivo
+                    # assentar antes de abrir, para nunca coincidir com a gravação dele
+                    time.sleep(self.SETTLE)
+                    if self._signature() != cur:
+                        due = False                   # ainda mudando: vê de novo logo em seguida
+                        if self._stop.wait(0.02):
+                            return
+                        continue
+            if due:
+                try:
+                    data = sharedfile.read_bytes(self._path)
+                except OSError:
+                    data = None                   # em uso/rede fora: tenta de novo; NÃO conta como vazio
+                else:
+                    sig, last_read = cur, time.time()
+                if data is not None:
+                    text = _decode(data)
+                    if text != self._last:
+                        self._last = text
+                        try:
+                            self._on_text(text)
+                        except Exception as exc:
+                            self._log(f"MidiaAtual: erro ao repassar o texto ({exc}).", "warn")
+            if self._stop.wait(poll):
                 return
 
 

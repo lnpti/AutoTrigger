@@ -14,6 +14,7 @@ import audio_manager as _audio
 import emailer
 import rds
 import run_journal
+import sharedfile
 import telegram_notifier
 from step_runner import StepRunner
 from sequence_runner import SequenceRunner, RunnerState
@@ -441,8 +442,8 @@ class SequenceEngine:
         if not path or not keyword.strip():
             return False
         try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                return keyword.strip().upper() in f.read().strip().upper()
+            text = sharedfile.read_bytes(path).decode("utf-8", "ignore")    # sem prender o arquivo
+            return keyword.strip().upper() in text.strip().upper()
         except OSError:
             return False
 

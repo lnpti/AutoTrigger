@@ -1,3 +1,18 @@
+## AutoTrigger V10 — v2.3.42
+
+### O AutoTrigger não prende mais os arquivos do player
+
+- Corrige a leitura do **`MidiaAtual.txt`**, do TXT dos gatilhos e dos **XMLs** do player: o app
+  abria esses arquivos de um jeito que impedia o V10 de **apagar, renomear ou trocar** o arquivo
+  enquanto o AutoTrigger lia (a gravação do player falhava com "arquivo em uso").
+- Agora a leitura usa **compartilhamento total** e fecha o arquivo na hora, depois de ler tudo de
+  uma vez. Vale para o TXT dos gatilhos, os XMLs, o RDS em tempo real e a retomada depois de queda.
+- O RDS em tempo real **só abre o `MidiaAtual.txt` quando ele muda**, espera ~50 ms para o player
+  terminar de gravar e confere de novo a cada 3 s (em pasta de rede, lê a cada 0,5 s). A atualização
+  do RDS continua rápida (~0,3 s).
+- Teste de estresse (1500 regravações de cada tipo com o app lendo sem parar): antes, 93 / 54 / 53
+  gravações do "player" falhavam; agora, 2 / 0 / 0.
+
 ## AutoTrigger V10 — v2.3.41
 
 ### RDS em tempo real, pelo MidiaAtual.txt do player
