@@ -32,6 +32,22 @@ def _api():
     return _k32
 
 
+def signature(path: str):
+    """(tamanho, data) do arquivo pela LISTAGEM da pasta -- não abre o arquivo. None se ele não
+    está lá (ou a pasta não pôde ser lida). No NTFS a listagem só atualiza quando quem grava fecha
+    o arquivo, o que ajuda a não abrir um arquivo no meio da gravação."""
+    folder, name = os.path.split(os.path.abspath(path))
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.lower() == name.lower():
+                    st = e.stat()             # no Windows vem da própria listagem
+                    return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+    return None
+
+
 def read_bytes(path: str, limit: int = _MAX) -> bytes:
     """Conteúdo do arquivo, sem impedir ninguém de apagar/renomear/gravar enquanto lê.
     Levanta OSError (FileNotFoundError, PermissionError por uso exclusivo...) como o open()."""

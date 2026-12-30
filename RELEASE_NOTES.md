@@ -1,3 +1,19 @@
+## AutoTrigger V10 — v2.3.43
+
+### Arquivos do player que ainda ficavam presos às vezes
+
+- A correção da v2.3.42 não cobria todos os leitores: o **gatilho por TXT** (no estúdio, o próprio
+  `MidiaAtual.txt`) lia o arquivo **no instante em que o player gravava**, e cada **XML** era aberto
+  assim que criado (reabrindo a cada 50 ms enquanto incompleto).
+- Agora o app **percebe a mudança pela lista da pasta, sem abrir o arquivo**, e só abre depois que
+  o arquivo **para de mudar**. O gatilho por TXT e o RDS usam **um leitor só**.
+- O XML só é aberto depois de assentar; incompleto, é relido com calma.
+- Teste com um "player" simulado: gravações que falhavam por causa do app: `MidiaAtual.txt` de 3 em
+  800 para **0**; XML de 14 em 2000 para **0**.
+- O gatilho por TXT passa a disparar cerca de **0,3 s depois** da gravação (antes, na hora).
+- Lendo a pasta **pela rede** (`\\servidor\...`), o `MidiaAtual.txt` ainda é aberto a cada 0,5 s e o
+  risco de prender é maior: prefira rodar no mesmo PC do player.
+
 ## AutoTrigger V10 — v2.3.42
 
 ### O AutoTrigger não prende mais os arquivos do player

@@ -78,43 +78,6 @@ class _Router:
             threading.Thread(target=cb, args=args, daemon=True, name=f"kw-{kw[:8]}").start()
 
 
-# ── origem TXT ────────────────────────────────────────────────────────────────
-
-class _TxtHandler(FileSystemEventHandler):
-    def __init__(self, filepath: str, log, router: _Router):
-        super().__init__()
-        self._filepath = os.path.abspath(filepath)
-        self._log = log
-        self._router = router
-        self._last_content = ""
-        self._file_lock = threading.Lock()
-
-    def on_modified(self, event):
-        if event.is_directory:
-            return
-        if os.path.abspath(event.src_path) != self._filepath:
-            return
-        self._check_file()
-
-    def on_created(self, event):
-        self.on_modified(event)
-
-    def _check_file(self):
-        with self._file_lock:
-            try:
-                # leitura sem prender o arquivo (o player precisa regravá-lo/trocá-lo)
-                content = sharedfile.read_bytes(self._filepath).decode("utf-8", "ignore").strip().upper()
-            except Exception as exc:
-                self._log(f"Erro ao ler TXT: {exc}")
-                return
-
-            if content == self._last_content:
-                return
-            self._last_content = content
-            self._log(f"TXT: '{content}'")
-            self._router.dispatch(SOURCE_TXT, content)
-
-
 # ── origem log do player (XMLs temporários) ───────────────────────────────────
 
 def _decode(data: bytes) -> str:
@@ -279,21 +242,46 @@ class MediaLogWatcher:
         threading.Thread(target=self._process, args=(path, time.time()), daemon=True,
                          name="medialog-read").start()
 
+    # O player ainda pode estar gravando o XML recém-criado: só abrimos quando ele "assentar"
+    # (tamanho/data iguais em duas listagens da pasta, sem abrir o arquivo).
+    SETTLE = 0.08
+    SETTLE_MAX = 1.0
+
+    def _wait_quiet(self, path: str) -> None:
+        last, end = None, time.time() + self.SETTLE_MAX
+        while time.time() < end and not self._stop.wait(self.SETTLE):
+            sig = sharedfile.signature(path)
+            if sig is None:                       # sumiu (ou rede): tenta ler já
+                return
+            if sig == last and sig[0] > 0:
+                return
+            last = sig
+
     def _process(self, path: str, seen_at: float):
         info = None
-        for _ in range(40):  # até ~2 s: o arquivo pode estar sendo gravado
+        self._wait_quiet(path)
+        deadline = time.time() + 2.0              # arquivo ainda incompleto: tenta de novo
+        read_sig, read_at = None, 0.0
+        while True:
             if self._stop.is_set():
                 return
-            try:
-                data = sharedfile.read_bytes(path)       # não prende o XML (o player apaga logo)
-            except FileNotFoundError:
-                self._log(f"Log do player: {os.path.basename(path)} sumiu antes de "
-                          f"ser lido.", "warn")
-                return
-            except OSError:
-                data = b""
-            info = parse_medialog_xml(data)
-            if info:
+            sig = sharedfile.signature(path)
+            # reabre só se o arquivo mudou desde a última leitura, ou passados 0,2 s (a listagem
+            # pode demorar a mostrar o que ainda está sendo gravado)
+            if sig is None or sig != read_sig or time.time() - read_at >= 0.2:
+                try:
+                    data = sharedfile.read_bytes(path)   # não prende o XML (o player apaga logo)
+                    read_sig, read_at = sig, time.time()
+                except FileNotFoundError:
+                    self._log(f"Log do player: {os.path.basename(path)} sumiu antes de "
+                              f"ser lido.", "warn")
+                    return
+                except OSError:
+                    data = b""
+                info = parse_medialog_xml(data)
+                if info:
+                    break
+            if time.time() >= deadline:
                 break
             time.sleep(0.05)
         if not info or not info["name"]:
@@ -315,23 +303,37 @@ class MediaLogWatcher:
             self._router.dispatch(SOURCE_MEDIALOG, info["name"].upper(), info)
 
 
-class NowPlayingWatcher:
-    """Lê o LOGMIDIA\\MidiaAtual.txt do player (o que toca AGORA) e chama `on_text(conteúdo)`
-    a cada mudança -- e uma vez na partida, para o RDS já nascer certo. Varre por conteúdo (não
-    por data) a cada `poll` s, então funciona também em pasta de rede. Falha de leitura (rede
-    fora, arquivo sendo regravado) é ignorada: não conta como "arquivo vazio"."""
+class TextFileWatcher:
+    """UM leitor por arquivo de texto do player (gatilho TXT e/ou MidiaAtual do RDS -- no estúdio
+    é o mesmo arquivo), feito para nunca atrapalhar quem grava:
 
-    def __init__(self, path: str, on_text, log, poll: float = 0.25):
+    - a mudança é notada pela LISTAGEM da pasta, sem abrir o arquivo;
+    - só abre depois que o arquivo fica `settle` s sem mudar (o player já terminou de gravar);
+    - abre com compartilhamento total, lê de uma vez e fecha; uma leitura por mudança.
+
+    `add(fn, initial)`: fn(conteúdo) a cada conteúdo novo; `initial=True` recebe também o que já
+    está no arquivo na partida (RDS); sem isso, só o que mudar depois (gatilhos). Falha de leitura
+    ou arquivo sumido não conta como "vazio". Pasta de rede: o Windows guarda a listagem em cache,
+    então lê o conteúdo a cada POLL_NETWORK s.
+    """
+
+    SAFETY_REREAD = 15.0      # releitura mesmo sem mudança aparente (raro)
+    POLL_NETWORK = 0.5
+
+    def __init__(self, path: str, log, poll: float = 0.2, settle: float = 0.15):
         self._path = path
-        self._on_text = on_text
         self._log = log
         self._poll = poll
+        self._settle = settle
+        self._listeners = []          # [fn, initial, último conteúdo entregue]
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._last = None
+
+    def add(self, fn, initial: bool = False):
+        self._listeners.append([fn, initial, None])
 
     def start(self):
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="nowplaying-poll")
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="textfile-watch")
         self._thread.start()
 
     def stop(self):
@@ -340,59 +342,65 @@ class NowPlayingWatcher:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive() and not self._stop.is_set()
 
-    # Releitura de segurança mesmo sem mudança de data/tamanho aparente (a cada N s).
-    SAFETY_REREAD = 3.0
-    SETTLE = 0.05          # espera depois de notar uma mudança (o player grava em rajada)
-
-    def _signature(self):
-        """(data, tamanho) do arquivo -- sem abri-lo -- ou None se não der."""
+    def _read(self):
         try:
-            st = os.stat(self._path)
-            return (st.st_mtime_ns, st.st_size)
+            return _decode(sharedfile.read_bytes(self._path))
         except OSError:
-            return None
-    # Pasta de rede: o Windows guarda os atributos do arquivo em cache por segundos, então a data
-    # não serve de aviso; lê o conteúdo, mais devagar.
-    POLL_NETWORK = 0.5
+            return None               # em uso/rede fora: tenta de novo
+
+    def _deliver(self, text: str, first: bool):
+        for item in self._listeners:
+            fn, initial, last = item
+            if first and not initial:
+                continue
+            if text == last:
+                continue
+            item[2] = text
+            try:
+                fn(text)
+            except Exception as exc:
+                self._log(f"Leitura do arquivo do player: erro ao repassar o texto ({exc}).", "warn")
 
     def _loop(self):
-        """O arquivo NUNCA fica preso: leitura com compartilhamento total (sharedfile) e rápida.
-        Em disco local só abre o arquivo quando data/tamanho mudam (o player grava poucas vezes por
-        minuto), para não coincidir com a abertura exclusiva que ele faz para gravar."""
         network = os.path.abspath(self._path).startswith("\\\\")
-        poll = max(self._poll, self.POLL_NETWORK) if network else self._poll
-        sig, last_read = None, 0.0
+        if network:
+            self._loop_network()
+        else:
+            self._loop_local()
+
+    def _loop_network(self):
+        first = True
         while True:
-            cur = None
-            due = network
-            if not network:
-                cur = self._signature()
-                due = cur is not None and (cur != sig or time.time() - last_read >= self.SAFETY_REREAD)
-                if due and cur != sig:
-                    # o player regrava em rajada (abre exclusivo, grava, troca): espera o arquivo
-                    # assentar antes de abrir, para nunca coincidir com a gravação dele
-                    time.sleep(self.SETTLE)
-                    if self._signature() != cur:
-                        due = False                   # ainda mudando: vê de novo logo em seguida
-                        if self._stop.wait(0.02):
-                            return
-                        continue
+            text = self._read()
+            if text is not None:
+                self._deliver(text, first)
+                first = False
+            if self._stop.wait(max(self._poll, self.POLL_NETWORK)):
+                return
+
+    def _loop_local(self):
+        wants_initial = any(i for _f, i, _l in self._listeners)
+        read_sig = None
+        last_read = 0.0
+        first = True
+        if not wants_initial:
+            read_sig = sharedfile.signature(self._path)      # só o que mudar a partir de agora
+            last_read, first = time.time(), False
+        while True:
+            sig = sharedfile.signature(self._path)
+            changed = sig is not None and sig != read_sig
+            due = changed or (sig is not None and time.time() - last_read >= self.SAFETY_REREAD)
             if due:
-                try:
-                    data = sharedfile.read_bytes(self._path)
-                except OSError:
-                    data = None                   # em uso/rede fora: tenta de novo; NÃO conta como vazio
-                else:
-                    sig, last_read = cur, time.time()
-                if data is not None:
-                    text = _decode(data)
-                    if text != self._last:
-                        self._last = text
-                        try:
-                            self._on_text(text)
-                        except Exception as exc:
-                            self._log(f"MidiaAtual: erro ao repassar o texto ({exc}).", "warn")
-            if self._stop.wait(poll):
+                if self._stop.wait(self._settle):
+                    return
+                if sharedfile.signature(self._path) != sig:
+                    continue                              # ainda gravando: espera assentar
+                text = self._read()
+                if text is not None:
+                    read_sig, last_read = sig, time.time()
+                    self._deliver(text, first)
+                    first = False
+            if self._stop.wait(self._poll):
                 return
 
 
@@ -400,9 +408,10 @@ class NowPlayingWatcher:
 
 class FileMonitor:
     def __init__(self):
-        self._observer: Observer | None = None
         self._medialog: MediaLogWatcher | None = None
-        self._nowplaying: NowPlayingWatcher | None = None
+        self._txt: TextFileWatcher | None = None          # gatilho TXT
+        self._nowplaying: TextFileWatcher | None = None   # MidiaAtual do RDS (pode ser o mesmo)
+        self._txt_last = ""
         self._log = lambda msg, _l="info": print(f"[Monitor] {msg}")
         self._router = _Router(lambda m, l="info": self._log(m, l))
         self._on_audio = None
@@ -432,13 +441,11 @@ class FileMonitor:
             self._log = log_callback
         started = False
 
+        self._txt_last = ""
         if filepath:
             if os.path.isfile(filepath):
-                folder = os.path.dirname(os.path.abspath(filepath))
-                handler = _TxtHandler(filepath, self._log, self._router)
-                self._observer = Observer()
-                self._observer.schedule(handler, folder, recursive=False)
-                self._observer.start()
+                self._txt = TextFileWatcher(filepath, self._log)
+                self._txt.add(self._on_txt, initial=False)
                 started = True
             else:
                 self._log(f"Arquivo não encontrado: '{filepath}'", "error")
@@ -455,10 +462,25 @@ class FileMonitor:
                           "error")
 
         if now_playing_file and self._on_now:
-            self._nowplaying = NowPlayingWatcher(now_playing_file, self._on_now, self._log)
-            self._nowplaying.start()
+            same = (self._txt is not None and os.path.normcase(os.path.abspath(filepath))
+                    == os.path.normcase(os.path.abspath(now_playing_file)))
+            if same:                       # um leitor só para o mesmo arquivo
+                self._nowplaying = self._txt
+            else:
+                self._nowplaying = TextFileWatcher(now_playing_file, self._log)
+            self._nowplaying.add(self._on_now, initial=True)
             started = True
+        for watcher in {self._txt, self._nowplaying} - {None}:
+            watcher.start()
         return started
+
+    def _on_txt(self, raw: str):
+        content = raw.strip().upper()
+        if content == self._txt_last:
+            return
+        self._txt_last = content
+        self._log(f"TXT: '{content}'")
+        self._router.dispatch(SOURCE_TXT, content)
 
     def register_keyword(self, keyword: str, callback, source: str = SOURCE_TXT):
         self._router.add(keyword, callback, source)
@@ -467,20 +489,17 @@ class FileMonitor:
         self._router.remove(keyword, source)
 
     def stop(self):
-        if self._observer and self._observer.is_alive():
-            self._observer.stop()
-            self._observer.join(timeout=3)
-        self._observer = None
         if self._medialog:
             self._medialog.stop()
         self._medialog = None
-        if self._nowplaying:
-            self._nowplaying.stop()
+        for watcher in {self._txt, self._nowplaying} - {None}:
+            watcher.stop()
+        self._txt = None
         self._nowplaying = None
         self._router.clear()
 
     def is_running(self) -> bool:
-        return ((self._observer is not None and self._observer.is_alive())
+        return ((self._txt is not None and self._txt.is_running())
                 or self.is_medialog_active() or self.is_now_active())
 
     def is_medialog_active(self) -> bool:
